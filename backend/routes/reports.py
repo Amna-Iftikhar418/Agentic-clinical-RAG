@@ -1,5 +1,7 @@
 """Authenticated patient report upload and specialty recommendation endpoints."""
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, Header
+from pathlib import Path
+
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -85,6 +87,8 @@ def download_report(report_id: int, authorization: str | None = Header(None), db
     report = db.get(PatientReport, report_id)
     if not report or not _can_access_report(user, report, db):
         raise HTTPException(404, "Report not found.")
+    if not Path(report.stored_path).is_file():
+        raise HTTPException(404, "Report file is unavailable. Please upload the report again.")
     return FileResponse(report.stored_path, filename=report.original_name, media_type=report.content_type)
 
 
@@ -94,6 +98,8 @@ def report_details(report_id: int, authorization: str | None = Header(None), db:
     report = db.get(PatientReport, report_id)
     if not report or not _can_access_report(user, report, db):
         raise HTTPException(404, "Report not found.")
+    if not Path(report.stored_path).is_file():
+        raise HTTPException(404, "Report file is unavailable. Please upload the report again.")
     return {
         "id": report.id,
         "filename": report.original_name,

@@ -17,12 +17,18 @@ def create_dentist(db, data):
         except Exception: db.rollback()
         raise
 
-def list_dentists(db): return list(db.scalars(select(Dentist).where(Dentist.active.is_(True)).order_by(Dentist.full_name)).all())
+def list_dentists(db):
+    return list(db.scalars(select(Dentist).where(
+        Dentist.active.is_(True),
+        Dentist.approval_status == "approved",
+    ).order_by(Dentist.full_name)).all())
 
 def create_schedule(db, dentist_id, weekday, start_time, end_time, slot_minutes=30):
     try:
         dentist = db.get(Dentist, dentist_id)
         if not dentist: raise ValueError("Dentist not found")
+        if not dentist.active or dentist.approval_status != "approved":
+            raise ValueError("Dentist account is not approved and active.")
         if not isinstance(weekday, int) or not 0 <= weekday <= 6: raise ValueError("Weekday must be between 0 (Monday) and 6 (Sunday).")
         if start_time.tzinfo is not None and start_time.utcoffset() is not None: raise ValueError("Schedule times must be timezone-naive local clinic times.")
         if end_time.tzinfo is not None and end_time.utcoffset() is not None: raise ValueError("Schedule times must be timezone-naive local clinic times.")

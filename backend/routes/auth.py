@@ -108,9 +108,21 @@ def register(data: RegisterIn, db: Session = Depends(get_db)):
     try:
         if role == "patient":
             if not data.phone: raise HTTPException(400, "Phone number is required for patient registration.")
+            from sqlalchemy import func
+            from sqlalchemy.exc import IntegrityError
             from backend.schemas.patient import PatientCreate
-            patient = Patient(full_name=data.full_name.strip(), phone=PatientCreate(full_name=data.full_name, phone=data.phone, email=data.email, notes=data.notes).phone, email=data.email, notes=data.notes)
-            db.add(patient); db.flush()
+            payload = PatientCreate(full_name=data.full_name.strip(), phone=data.phone, email=data.email, notes=data.notes)
+            if db.scalar(select(Patient).where(Patient.phone == payload.phone)):
+                raise HTTPException(400, "A patient with this phone number already exists.")
+            if payload.email and db.scalar(select(Patient).where(func.lower(Patient.email) == str(payload.email).lower())):
+                raise HTTPException(400, "A patient with this email already exists.")
+            patient = Patient(**payload.model_dump())
+            db.add(patient)
+            try:
+                db.flush()
+            except IntegrityError:
+                db.rollback()
+                raise HTTPException(400, "A patient with these contact details already exists.")
             user = AuthUser(email=data.email.lower(), password_hash=_hash(data.password), role=role, patient_id=patient.id)
         else:
             if not data.specialization: raise HTTPException(400, "Specialization is required for doctor registration.")

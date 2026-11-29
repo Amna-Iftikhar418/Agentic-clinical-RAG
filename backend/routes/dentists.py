@@ -36,7 +36,7 @@ def deactivate(dentist_id: int, authorization: str | None = Header(None), db: Se
 
 
 @router.get("/{dentist_id}/appointments")
-def dentist_appointments(dentist_id: int, authorization: str | None = Header(None), db: Session = Depends(get_db)):
+def dentist_appointments(dentist_id: int, limit: int = Query(200, ge=1, le=500), authorization: str | None = Header(None), db: Session = Depends(get_db)):
     from sqlalchemy import select
     from backend.routes.auth import current_user, bearer_token
     from backend.models.appointment import Appointment
@@ -45,7 +45,13 @@ def dentist_appointments(dentist_id: int, authorization: str | None = Header(Non
     user = current_user(bearer_token(authorization), db)
     if user.role != "doctor" or user.dentist_id != dentist_id:
         raise HTTPException(403, "You can only view your own clinic appointments.")
-    rows = db.execute(select(Appointment, Patient).join(Patient, Patient.id == Appointment.patient_id).where(Appointment.dentist_id == dentist_id).order_by(Appointment.start_at)).all()
+    rows = db.execute(
+        select(Appointment, Patient)
+        .join(Patient, Patient.id == Appointment.patient_id)
+        .where(Appointment.dentist_id == dentist_id)
+        .order_by(Appointment.start_at)
+        .limit(limit)
+    ).all()
     return [{"appointment_id":a.id,"patient_id":p.id,"patient_name":p.full_name,"patient_phone":p.phone,"start_at":a.start_at.isoformat(),"end_at":a.end_at.isoformat(),"reason":a.reason,"status":a.status} for a,p in rows]
 
 
@@ -66,7 +72,10 @@ def available_doctors(authorization: str | None = Header(None), db: Session = De
     from backend.models.dentist import Dentist
     from backend.services.report_service import schedule_summary
     current_user(bearer_token(authorization), db)
-    dentists = db.scalars(select(Dentist).where(Dentist.active.is_(True)).order_by(Dentist.full_name)).all()
+    dentists = db.scalars(select(Dentist).where(
+        Dentist.active.is_(True),
+        Dentist.approval_status == "approved",
+    ).order_by(Dentist.full_name)).all()
     return [{
         "dentist_id": dentist.id,
         "full_name": dentist.full_name,

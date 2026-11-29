@@ -45,27 +45,6 @@ def build_tools(patient_id: int):
             return _dump({"success": False, "error": str(exc)})
 
     @tool
-    def register_patient(full_name: str, phone: str, email: str = "", notes: str = "") -> str:
-        """Register a new patient. Ask for full name and phone number if either is missing."""
-        with SessionLocal() as db:
-            try:
-                payload = PatientCreate(
-                    full_name=full_name,
-                    phone=phone,
-                    email=email or None,
-                    notes=notes or None,
-                )
-                obj = patient_service.create_patient(db, payload)
-                return _dump({
-                    "success": True,
-                    "patient_id": obj.id,
-                    "full_name": obj.full_name,
-                    "message": "Patient registered. Select this patient in the chat patient selector to manage their records.",
-                })
-            except Exception as exc:
-                return _dump({"success": False, "error": str(exc)})
-
-    @tool
     def get_my_patient() -> str:
         """Retrieve the profile belonging to the patient selected for this chat."""
         with SessionLocal() as db:
@@ -263,7 +242,6 @@ def build_tools(patient_id: int):
 
     return [
         resolve_clinic_datetime,
-        register_patient,
         get_my_patient,
         update_my_patient,
         find_dentists,
@@ -311,7 +289,10 @@ def build_doctor_tools(dentist_id: int):
             linked = db.scalar(select(Appointment.id).where(Appointment.dentist_id == dentist_id, Appointment.patient_id == patient_id).limit(1))
             if not linked: return _dump({"success":False,"error":"This patient has no appointment with your account; access denied."})
             patient = db.get(Patient, patient_id)
-            history = db.scalars(select(Appointment).where(Appointment.patient_id == patient_id).order_by(Appointment.start_at.desc())).all()
+            history = db.scalars(select(Appointment).where(
+                Appointment.dentist_id == dentist_id,
+                Appointment.patient_id == patient_id,
+            ).order_by(Appointment.start_at.desc())).all()
             from backend.models.patient_report import PatientReport
             reports = db.scalars(select(PatientReport).where(PatientReport.patient_id == patient_id).order_by(PatientReport.created_at.desc()).limit(10)).all()
             return _dump({
@@ -319,7 +300,7 @@ def build_doctor_tools(dentist_id: int):
                 "patient": {"id": patient.id, "name": patient.full_name, "notes": patient.notes},
                 "appointments": [{"date": a.start_at.isoformat(), "reason": a.reason, "status": a.status} for a in history],
                 "uploaded_reports": [{"report_id": r.id, "filename": r.original_name, "extracted_text": (r.extracted_text or "")[:6000], "created_at": r.created_at.isoformat() if r.created_at else None} for r in reports],
-                "privacy_note": "Reports are shown only because this patient has an appointment with your doctor account. Review the original report before clinical decisions."
+                "privacy_note": "Appointments listed are only those between this patient and your doctor account. Reports are shown only because this patient has an appointment with your doctor account. Review the original report before clinical decisions."
             })
 
     @tool
@@ -332,14 +313,17 @@ def build_doctor_tools(dentist_id: int):
             except Exception as exc: return _dump({"success":False,"error":str(exc)})
     @tool
     def find_available_doctors(specialization: str = "") -> str:
-        """List active clinic doctors and their configured weekly schedule.
+        """List active, approved clinic doctors and their configured weekly schedule.
         This lists working schedules, not live free appointment slots.
         """
         from sqlalchemy import select
         from backend.models.dentist import Dentist
         from backend.models.dentist_schedule import DentistSchedule
         with SessionLocal() as db:
-            stmt = select(Dentist).where(Dentist.active.is_(True)).order_by(Dentist.full_name)
+            stmt = select(Dentist).where(
+                Dentist.active.is_(True),
+                Dentist.approval_status == "approved",
+            ).order_by(Dentist.full_name)
             if specialization:
                 stmt = stmt.where(Dentist.specialization.ilike(f"%{specialization}%"))
             dentists = db.scalars(stmt).all()

@@ -23,7 +23,7 @@ def check_slot(db, dentist_id, start_at):
         return False, "Appointment must be in the future.", None
 
     dentist = db.get(Dentist, dentist_id)
-    if not dentist or not dentist.active:
+    if not dentist or not dentist.active or dentist.approval_status != "approved":
         return False, "Dentist not found or inactive.", None
 
     schedule = db.scalar(
@@ -80,7 +80,7 @@ def find_slots(
     exact_date=False,
 ):
     """Find available slots. exact_date limits results to the requested local date."""
-    stmt = select(Dentist).where(Dentist.active.is_(True)).order_by(Dentist.id)
+    stmt = select(Dentist).where(Dentist.active.is_(True), Dentist.approval_status == "approved").order_by(Dentist.id)
     if specialization:
         stmt = stmt.where(Dentist.specialization.ilike(f"%{specialization}%"))
     if dentist_id is not None:

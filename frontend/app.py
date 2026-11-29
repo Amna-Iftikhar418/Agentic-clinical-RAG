@@ -298,7 +298,7 @@ elif role == "admin":
                 if new_email: payload["new_email"]=new_email
                 if new_name: payload["new_full_name"]=new_name
                 if new_password: payload["new_password"]=new_password
-                post("/admin/credentials", payload); clear_persisted_login(); show_success("Admin account updated. Log in again with the updated credentials.")
+                put("/admin/credentials", data=payload); clear_persisted_login(); show_success("Admin account updated. Log in again with the updated credentials.")
                 for key in ["auth_token", "user"]: st.session_state.pop(key, None)
                 st.rerun()
             except Exception as exc: show_error(str(exc))
