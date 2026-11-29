@@ -1,6 +1,5 @@
 import streamlit as st
 
-from components.execution_panel import render_execution_panel
 from components.notifications import show_error, show_success
 from services.api_client import delete, get, post, upload_file
 
@@ -113,7 +112,6 @@ def render_chat(user):
                 try:
                     result = post("/chat", {"message": prompt, "thread_id": thread})
                     st.markdown(result["reply"])
-                    render_execution_panel(result.get("tool_events", []))
                     st.session_state.chat_messages.extend([
                         {"role": "user", "content": prompt},
                         {"role": "assistant", "content": result["reply"]},

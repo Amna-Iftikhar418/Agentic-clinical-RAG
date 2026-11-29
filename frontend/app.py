@@ -39,19 +39,10 @@ if "auth_token" not in st.session_state:
         st.session_state.auth_token = saved_token
         try:
             st.session_state.user = get("/auth/me")
-            st.session_state.pop("_cookie_restore_attempted", None)
         except Exception:
             st.session_state.pop("auth_token", None)
             st.session_state.pop("user", None)
             clear_persisted_login()
-            st.session_state.pop("_cookie_restore_attempted", None)
-    elif not st.session_state.get("_cookie_restore_attempted"):
-        # CookieManager can return None on the first render after refresh while the
-        # browser cookie component initializes. Wait one cycle before showing login.
-        st.session_state["_cookie_restore_attempted"] = True
-        st.stop()
-    else:
-        st.session_state.pop("_cookie_restore_attempted", None)
 
 # A fresh installation opens on this public welcome screen. No seed patient is required.
 def auth_screen():
@@ -154,7 +145,7 @@ with st.sidebar:
     st.caption(role.title()+" account")
     if st.button("Log out",use_container_width=True):
         clear_persisted_login()
-        for key in ["auth_token","user","chat_messages","active_chat_key","current_thread_id","_cookie_restore_attempted"]: st.session_state.pop(key,None)
+        for key in ["auth_token","user","chat_messages","active_chat_key","current_thread_id"]: st.session_state.pop(key,None)
         st.rerun()
 
 st.title("Dental Clinic Operations Agent")
