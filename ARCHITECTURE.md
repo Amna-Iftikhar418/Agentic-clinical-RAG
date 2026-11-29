@@ -9,14 +9,14 @@
 
 ## LangGraph nodes and edges
 
-The project uses LangChain's LangGraph-backed `create_agent` ReAct graph. The application builds a separate compiled graph per authenticated role:
+The project uses the LangGraph Graph API (`StateGraph`) to build a ReAct-style agent graph per authenticated role:
 
 ```mermaid
 graph TD
-    START([START]) --> MODEL[agent / LLM node]
-    MODEL -->|tool calls| TOOLS[role-scoped ToolNode]
-    TOOLS --> MODEL
-    MODEL -->|final response| END([END])
+    START([START]) --> AGENT[agent node: system prompt + LLM.bind_tools]
+    AGENT -->|tools_condition: tool_calls| TOOLS[role-scoped ToolNode]
+    TOOLS --> AGENT
+    AGENT -->|tools_condition: no tool calls| END([END])
 ```
 
 - **Admin graph:** clinic overview, dentist listing and approval/rejection, appointment summary, recent audit activity.
