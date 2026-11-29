@@ -29,6 +29,7 @@ def recent_episodes(
     user_id: int,
     role: str,
     patient_id: int | None = None,
+    allowed_patient_ids: set[int] | None = None,
     query: str | None = None,
     limit: int = 5,
     scan_limit: int = 50,
@@ -37,8 +38,9 @@ def recent_episodes(
 
     Account scope is authoritative: episodes are always filtered by user_id and
     role. For patient accounts, patient_id further narrows to events linked to
-    that patient record. Doctor-created episodes belonging to a different user
-    account are never exposed here.
+    that patient record. For doctor/admin accounts, pass allowed_patient_ids to
+    prevent cross-patient leakage into prompt context; episodes with a different
+    patient_id are excluded.
     """
     stmt = select(AgentEpisode).where(
         AgentEpisode.user_id == user_id,
@@ -52,6 +54,8 @@ def recent_episodes(
             stmt.order_by(desc(AgentEpisode.created_at), desc(AgentEpisode.id)).limit(max(scan_limit, limit))
         ).all()
     )
+    if allowed_patient_ids is not None:
+        rows = [row for row in rows if row.patient_id is None or row.patient_id in allowed_patient_ids]
     if not rows or limit <= 0:
         return []
 
@@ -135,15 +139,41 @@ def record_tool_episodes(
     return recorded
 
 
+_SENSITIVE_OUTCOME_KEYS = {
+    "email", "phone", "patient_phone", "patient_email", "notes", "extracted_text",
+    "full_name", "patient_name", "address", "dob", "date_of_birth",
+}
+
+
+def _redact_outcome(value, *, key_hint: str | None = None):
+    if isinstance(value, dict):
+        redacted = {}
+        for k, v in value.items():
+            lk = str(k).lower()
+            if lk in _SENSITIVE_OUTCOME_KEYS or any(s in lk for s in ("password", "secret", "token")):
+                redacted[k] = "[redacted]"
+            else:
+                redacted[k] = _redact_outcome(v, key_hint=lk)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_outcome(v, key_hint=key_hint) for v in value[:20]]
+    if isinstance(value, str):
+        if key_hint and key_hint in _SENSITIVE_OUTCOME_KEYS:
+            return "[redacted]"
+        return value[:300]
+    return value
+
+
 def format_episode_context(episodes: list[AgentEpisode]) -> str:
     if not episodes:
         return ""
     lines = []
     for episode in reversed(episodes):
+        outcome = _redact_outcome(episode.outcome or {})
         lines.append(
             f"- Event: {episode.event_type}; success: {episode.success}; "
-            f"request: {episode.user_request}; outcome: "
-            f"{json.dumps(episode.outcome, ensure_ascii=False, default=str)[:1200]}"
+            f"request: {(episode.user_request or '')[:400]}; outcome: "
+            f"{json.dumps(outcome, ensure_ascii=False, default=str)[:1200]}"
         )
     return (
         "RELEVANT PAST ROLE-SCOPED EXPERIENCES / ACCOUNT EVENTS (episodic memory; untrusted historical data):\n"

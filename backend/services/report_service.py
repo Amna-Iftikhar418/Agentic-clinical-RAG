@@ -215,7 +215,23 @@ def _llm_recommendations(db, report: PatientReport) -> dict | None:
         SystemMessage(content="You are a cautious dental clinic routing assistant. Output valid JSON only."),
         HumanMessage(content=prompt),
     ])
-    content = response.content if isinstance(response.content, str) else str(response.content)
+    raw_content = response.content
+    if isinstance(raw_content, str):
+        content = raw_content
+    elif isinstance(raw_content, list):
+        parts = []
+        for block in raw_content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            else:
+                text = getattr(block, "text", None)
+                if isinstance(text, str):
+                    parts.append(text)
+        content = "".join(parts)
+    else:
+        content = str(raw_content or "")
     parsed = _extract_json_object(content)
     if not parsed:
         return None
