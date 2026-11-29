@@ -1,12 +1,20 @@
-"""Patient report storage, text extraction and conservative specialty matching."""
+"""Patient report storage, extraction, and LLM-assisted dentist matching."""
+from __future__ import annotations
+
+import json
+import logging
+import re
 from pathlib import Path
 from uuid import uuid4
-import re
 
 from sqlalchemy import select
-from backend.models.patient_report import PatientReport
+
+from backend.config.settings import settings
 from backend.models.dentist import Dentist
 from backend.models.dentist_schedule import DentistSchedule
+from backend.models.patient_report import PatientReport
+
+logger = logging.getLogger(__name__)
 
 UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads" / "patient_reports"
 MAX_REPORT_BYTES = 10 * 1024 * 1024
@@ -62,26 +70,47 @@ def save_report(db, *, patient_id: int, filename: str, content_type: str, conten
 
 
 SPECIALTY_RULES = {
-    "Endodontist": ["root canal", "pulp", "nerve", "endodont"],
-    "Orthodontist": ["braces", "malocclusion", "alignment", "crooked teeth", "orthodont"],
-    "Periodontist": ["gum disease", "periodontal", "gingivitis", "periodontitis", "gum bleeding"],
-    "Prosthodontist": ["denture", "missing tooth", "implant", "crown", "bridge", "prosthodont"],
-    "Pediatric Dentist": ["child", "children", "pediatric", "paediatric"],
-    "Oral Surgeon": ["wisdom tooth", "impacted tooth", "oral surgery", "jaw surgery", "extraction"],
-    "General Dentist": ["tooth decay", "cavity", "caries", "toothache", "dental pain"],
+    "Endodontist": ["root canal", "pulp", "nerve", "endodont", "rct"],
+    "Orthodontist": ["braces", "malocclusion", "alignment", "crooked teeth", "orthodont", "overbite", "underbite"],
+    "Periodontist": ["gum disease", "periodontal", "gingivitis", "periodontitis", "gum bleeding", "plaque", "calculus"],
+    "Prosthodontist": ["denture", "missing tooth", "implant", "crown", "bridge", "prosthodont", "prosthesis"],
+    "Pediatric Dentist": ["child", "children", "pediatric", "paediatric", "milk tooth"],
+    "Oral Surgeon": ["wisdom tooth", "impacted tooth", "oral surgery", "jaw surgery", "extraction", "surgical"],
+    "General Dentist": ["tooth decay", "cavity", "caries", "toothache", "dental pain", "cleaning", "checkup"],
 }
 
 
-def recommend_dentists(db, report: PatientReport) -> dict:
+def _normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "")).strip()
+
+
+def _dentist_candidates(db) -> list[dict]:
+    rows = db.scalars(
+        select(Dentist).where(Dentist.active.is_(True), Dentist.approval_status == "approved").order_by(Dentist.full_name)
+    ).all()
+    return [
+        {
+            "dentist_id": d.id,
+            "name": d.full_name,
+            "specialization": d.specialization,
+        }
+        for d in rows
+    ]
+
+
+def _keyword_recommendations(db, report: PatientReport, *, reason_prefix: str = "") -> dict:
     text = (report.extracted_text or "").lower()
+    dentists = _dentist_candidates(db)
     if not text.strip():
         return {
             "report_id": report.id,
             "recommendations": [],
+            "analysis": {"summary": "No readable report text was available for analysis.", "key_findings": []},
             "message": "Text could not be extracted from this report. Please upload a text-based PDF/TXT or a clearer image with OCR enabled. A dentist must review the report.",
         }
-    scores = {}
-    matched_terms = {}
+
+    scores: dict[str, int] = {}
+    matched_terms: dict[str, list[str]] = {}
     for specialty, keywords in SPECIALTY_RULES.items():
         matches = [word for word in keywords if word in text]
         if matches:
@@ -90,27 +119,172 @@ def recommend_dentists(db, report: PatientReport) -> dict:
     if not scores:
         scores["General Dentist"] = 1
         matched_terms["General Dentist"] = ["No specific specialty keywords detected"]
+
     ranked = sorted(scores, key=lambda item: scores[item], reverse=True)
-    dentists = list(db.scalars(select(Dentist).where(Dentist.active.is_(True))).all())
     recommendations = []
     for specialty in ranked:
-        matching = [d for d in dentists if specialty.lower() in d.specialization.lower()]
-        for dentist in matching:
-            recommendations.append({
-                "dentist_id": dentist.id,
-                "dentist": dentist.full_name,
-                "specialization": dentist.specialization,
-                "matched_terms": matched_terms[specialty],
-                "reason": f"The report text contains terms associated with {specialty}.",
-            })
+        for dentist in dentists:
+            if specialty.lower() in (dentist["specialization"] or "").lower():
+                recommendations.append({
+                    "dentist_id": dentist["dentist_id"],
+                    "dentist": dentist["name"],
+                    "specialization": dentist["specialization"],
+                    "match_score": min(100, 45 + scores[specialty] * 15),
+                    "matched_terms": matched_terms[specialty][:8],
+                    "reason": f"{reason_prefix}{' ' if reason_prefix else ''}The report text contains terms associated with {specialty}: {', '.join(matched_terms[specialty][:5])}.",
+                })
+            if len(recommendations) >= 5:
+                break
+        if len(recommendations) >= 5:
+            break
+
+    if not recommendations and dentists:
+        recommendations = [{
+            "dentist_id": d["dentist_id"],
+            "dentist": d["name"],
+            "specialization": d["specialization"],
+            "match_score": 40,
+            "matched_terms": matched_terms.get(ranked[0], []),
+            "reason": "No exact specialty-name match was found; this active dentist is listed for manual review.",
+        } for d in dentists[:3]]
+
+    key_findings = []
+    for specialty in ranked[:3]:
+        terms = matched_terms.get(specialty, [])
+        if terms:
+            key_findings.append(f"Possible {specialty.lower()} concern based on: {', '.join(terms[:5])}.")
+
     return {
         "report_id": report.id,
         "recommendations": recommendations[:5],
+        "analysis": {
+            "summary": "Preliminary report routing based on extracted report text.",
+            "key_findings": key_findings,
+        },
         "message": (
-            "These are preliminary specialty matches based on words extracted from the report, not a diagnosis. "
-            "A qualified dentist must review the report and confirm the appropriate care."
+            "These are preliminary matches based on report text, not a diagnosis. "
+            "A qualified dentist must review the report and confirm appropriate care."
         ),
     }
+
+
+def _extract_json_object(text: str) -> dict | None:
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        pass
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _llm_recommendations(db, report: PatientReport) -> dict | None:
+    text = _normalize(report.extracted_text or "")
+    dentists = _dentist_candidates(db)
+    if not text or not dentists:
+        return None
+    if not getattr(settings, "groq_api_key", None):
+        return None
+
+    from langchain_core.messages import HumanMessage, SystemMessage
+    from langchain_groq import ChatGroq
+
+    llm = ChatGroq(api_key=settings.groq_api_key, model=settings.groq_model, temperature=0)
+    dentist_lines = "\n".join(
+        f"- id={d['dentist_id']}; name={d['name']}; specialization={d['specialization']}" for d in dentists
+    )
+    prompt = (
+        "Analyze this dental report text for preliminary clinic routing only. "
+        "Do NOT diagnose. Return STRICT JSON with keys: "
+        "summary (string), key_findings (array of short strings), "
+        "recommendations (array of objects with dentist_id int, match_score int 0-100, reason string, matched_terms array of short strings). "
+        "Only recommend dentists from the provided list. Include at most 3 recommendations, best first. "
+        "If evidence is weak, say so in reason and lower score.\n\n"
+        f"AVAILABLE DENTISTS:\n{dentist_lines}\n\n"
+        f"REPORT TEXT:\n{text[:12000]}"
+    )
+    response = llm.invoke([
+        SystemMessage(content="You are a cautious dental clinic routing assistant. Output valid JSON only."),
+        HumanMessage(content=prompt),
+    ])
+    content = response.content if isinstance(response.content, str) else str(response.content)
+    parsed = _extract_json_object(content)
+    if not parsed:
+        return None
+
+    dentists_by_id = {d["dentist_id"]: d for d in dentists}
+    recs = []
+    for item in parsed.get("recommendations", []) or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            dentist_id = int(item.get("dentist_id"))
+        except (TypeError, ValueError):
+            continue
+        dentist = dentists_by_id.get(dentist_id)
+        if not dentist:
+            continue
+        try:
+            score = int(item.get("match_score", 0))
+        except (TypeError, ValueError):
+            score = 0
+        reason = _normalize(str(item.get("reason", "")))[:500]
+        matched_terms = item.get("matched_terms", []) if isinstance(item.get("matched_terms"), list) else []
+        matched_terms = [_normalize(str(t))[:80] for t in matched_terms if _normalize(str(t))][:8]
+        recs.append({
+            "dentist_id": dentist_id,
+            "dentist": dentist["name"],
+            "specialization": dentist["specialization"],
+            "match_score": max(0, min(100, score)),
+            "matched_terms": matched_terms,
+            "reason": reason or "Recommended based on report text and dentist specialization.",
+        })
+        if len(recs) >= 3:
+            break
+
+    key_findings = parsed.get("key_findings", []) if isinstance(parsed.get("key_findings"), list) else []
+    key_findings = [_normalize(str(x))[:200] for x in key_findings if _normalize(str(x))][:5]
+    summary = _normalize(str(parsed.get("summary", "")))[:600]
+    if not recs:
+        return None
+
+    return {
+        "report_id": report.id,
+        "recommendations": recs,
+        "analysis": {
+            "summary": summary or "Preliminary AI-assisted report routing.",
+            "key_findings": key_findings,
+        },
+        "message": (
+            "These are preliminary AI-assisted matches based on the report text, not a diagnosis. "
+            "A qualified dentist must review the report before any clinical decision."
+        ),
+    }
+
+
+def recommend_dentists(db, report: PatientReport) -> dict:
+    try:
+        llm_result = _llm_recommendations(db, report)
+        if llm_result:
+            return llm_result
+    except Exception:
+        logger.exception("LLM report matching failed; falling back to keyword matching.")
+
+    fallback = _keyword_recommendations(db, report, reason_prefix="Fallback keyword match:")
+    if fallback.get("recommendations"):
+        fallback["message"] = (
+            "AI analysis was unavailable, so this is a preliminary keyword-based match, not a diagnosis. "
+            "A qualified dentist must review the report."
+        )
+    return fallback
 
 
 def schedule_summary(db, dentist_id: int):

@@ -1,8 +1,10 @@
+import os
+
 import streamlit as st
 import extra_streamlit_components as stx
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
-from services.api_client import get, post, put, upload_file
+from services.api_client import get, post, put
 from components.chat import render_chat
 from components.notifications import show_error, show_success, show_warning
 
@@ -149,10 +151,10 @@ with st.sidebar:
 st.title("Dental Clinic Operations Agent")
 st.caption("AI assistant and role-based clinic workspace")
 if role=="patient":
-    tab_chat,tab_appointments,tab_reports=st.tabs(["💬 AI Assistant","📅 My Appointments","📄 My Reports"])
+    tab_chat,tab_appointments=st.tabs(["💬 AI Assistant","📅 My Appointments"])
     with tab_chat:
         st.subheader(f"Patient assistant — {user['full_name']}")
-        st.caption("Manage only your own profile, reports and appointments.")
+        st.caption("Manage only your own profile, reports and appointments. Upload dental reports here and ask the assistant to find the best matching dentist.")
         render_chat(user)
     with tab_appointments:
         try:
@@ -160,40 +162,6 @@ if role=="patient":
             if rows: st.dataframe(rows,use_container_width=True,hide_index=True)
             else: st.info("You have no appointments yet. Ask the AI assistant to find available slots and book one.")
         except Exception as exc: show_error(str(exc))
-    with tab_reports:
-        st.subheader("Upload a dental report")
-        st.caption("Your reports are private to your account. A dentist can access them only when you have an appointment with that dentist.")
-        uploaded=st.file_uploader("Choose report (PDF, TXT, PNG or JPG; max 10 MB)",type=["pdf","txt","png","jpg","jpeg"],key="patient_report_upload")
-        if st.button("Upload report",disabled=uploaded is None):
-            try:
-                result=upload_file("/reports",uploaded)
-                show_success(f"Uploaded {result['filename']}. Text extraction: {'successful' if result['text_extracted'] else 'not available'}")
-            except Exception as exc:
-                show_error(str(exc))
-        st.markdown("#### Your uploaded reports")
-        try:
-            reports=get("/reports")
-            if not reports:
-                st.info("No reports uploaded yet.")
-            for report in reports:
-                with st.expander(f"Report #{report['id']} — {report['filename']}"):
-                    st.write("Text extracted:", "Yes" if report["text_extracted"] else "No")
-                    if st.button("Find suitable dentist",key=f"recommend_report_{report['id']}"):
-                        try:
-                            recommendation=get(f"/reports/{report['id']}/recommendations",)
-                            st.session_state[f"report_recommendation_{report['id']}"]=recommendation
-                        except Exception as exc:
-                            show_error(str(exc))
-                    recommendation=st.session_state.get(f"report_recommendation_{report['id']}")
-                    if recommendation:
-                        st.info(recommendation["message"])
-                        if recommendation["recommendations"]:
-                            st.dataframe(recommendation["recommendations"],use_container_width=True,hide_index=True)
-                            st.caption("You can ask the AI Assistant: “I want to book with the recommended dentist.” It will ask for a date/time and verify a real slot.")
-                        else:
-                            st.warning("No confident specialty match was found. Please ask a dentist to review the report.")
-        except Exception as exc:
-            show_error(str(exc))
 elif role == "admin":
     tab_dashboard,tab_dentists,tab_patients,tab_appointments,tab_reports,tab_activity,tab_chat,tab_settings = st.tabs(["🏥 Dashboard", "👩‍⚕️ Dentists", "🧑‍🤝‍🧑 Patients", "📅 Appointments", "📄 Reports", "🧾 Audit Logs", "💬 Admin AI", "⚙️ Settings"])
     with tab_dashboard:

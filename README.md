@@ -56,9 +56,9 @@ If startup fails at `checkpointer.setup()`, verify the database URL, network acc
 
 ## Patient report uploads and dentist matching
 
-- Patients can upload PDF, TXT, PNG or JPG reports from the **My Reports** tab (maximum 10 MB).
-- PDF and TXT text is extracted automatically. Image OCR is optional and requires the Tesseract OCR executable to be installed on the machine in addition to the Python `pytesseract` and Pillow packages. If OCR is unavailable, the file is still stored but report-to-specialty matching cannot use its image text.
-- Report-to-specialty matching uses report text keywords to suggest a dentist category. It is administrative routing only, not diagnosis or treatment advice. A qualified dentist must review the original report.
+- Patients can upload PDF, TXT, PNG or JPG reports from the **AI Assistant** section (maximum 10 MB).
+- PDF and TXT text is extracted automatically. Image OCR is optional and requires the Tesseract OCR executable to be installed on the machine in addition to the Python `pytesseract` and Pillow packages. If OCR is unavailable, the file is still stored but report analysis cannot use its image text.
+- Report-to-dentist matching uses extracted report text and an AI-assisted routing analysis when available, with a keyword-based fallback if AI analysis is unavailable. It is administrative routing only, not diagnosis or treatment advice. A qualified dentist must review the original report.
 - Reports are stored in the backend's local `uploads/patient_reports` directory. For deployment, move this storage to private object storage and configure backups, access controls and retention policies. Do not expose this directory as a public static folder.
 - A doctor can read a patient's extracted report text only through the role-scoped patient-history tool when that patient has an appointment with that doctor.
 

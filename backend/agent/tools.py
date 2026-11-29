@@ -239,9 +239,10 @@ def build_tools(patient_id: int):
 
     @tool
     def recommend_dentists_for_my_latest_report() -> str:
-        """Match the patient's latest uploaded report text to dentist specialties.
-        This is preliminary specialty routing, not diagnosis or treatment advice.
-        If no report exists, ask the patient to upload one in the Reports section.
+        """Analyze the patient's latest uploaded report and recommend suitable clinic dentists.
+        Uses extracted report text and AI-assisted clinical-routing analysis when available.
+        This is preliminary routing, not diagnosis or treatment advice.
+        If no report exists, ask the patient to upload one in the AI Assistant report upload area.
         """
         from sqlalchemy import select
         from backend.models.patient_report import PatientReport
@@ -254,9 +255,10 @@ def build_tools(patient_id: int):
                 .limit(1)
             )
             if report is None:
-                return _dump({"success": False, "error": "No uploaded report was found. Please upload your report in the Reports section first."})
+                return _dump({"success": False, "error": "No uploaded report was found. Please upload your report using the report upload area in AI Assistant."})
             result = recommend_dentists(db, report)
             result["filename"] = report.original_name
+            result["created_at"] = report.created_at.isoformat() if report.created_at else None
             return _dump(result)
 
     return [

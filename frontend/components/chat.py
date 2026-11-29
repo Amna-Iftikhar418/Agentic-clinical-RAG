@@ -1,7 +1,8 @@
 import streamlit as st
-from services.api_client import get, post, delete
-from components.notifications import show_error, show_success
+
 from components.execution_panel import render_execution_panel
+from components.notifications import show_error, show_success
+from services.api_client import delete, get, post, upload_file
 
 
 def render_chat(user):
@@ -58,11 +59,52 @@ def render_chat(user):
         show_error(f"Could not load saved conversation: {exc}")
         return
 
+    if user.get("role") == "patient":
+        with st.expander("📄 Upload dental report", expanded=False):
+            st.caption("Upload a report here. After upload, ask the assistant to analyze it and suggest the best-matching dentist. This is preliminary routing, not diagnosis.")
+            uploaded = st.file_uploader(
+                "Report file (PDF, TXT, PNG, JPG; max 10 MB)",
+                type=["pdf", "txt", "png", "jpg", "jpeg"],
+                key=f"chat_report_upload_{thread}",
+            )
+            upload_cols = st.columns([1, 1])
+            if upload_cols[0].button("Upload report", disabled=uploaded is None, use_container_width=True, key=f"upload_report_{thread}"):
+                try:
+                    result = upload_file("/reports", uploaded)
+                    extraction = "successful" if result.get("text_extracted") else "not available"
+                    st.session_state["latest_uploaded_report"] = result
+                    show_success(f"Uploaded {result.get('filename', 'report')}. Text extraction: {extraction}.")
+                    st.caption("Ask: 'Analyze my latest report and suggest the most suitable dentist.'")
+                except Exception as exc:
+                    show_error(str(exc))
+            if upload_cols[1].button("Analyze latest report", use_container_width=True, key=f"analyze_report_{thread}"):
+                st.session_state["pending_chat_prompt"] = (
+                    "Analyze my latest uploaded dental report. Identify the key dental concerns from the report text, "
+                    "explain why they matter in plain language, and recommend the most suitable dentist(s) from this clinic. "
+                    "For each recommendation, explain the match clearly and mention uncertainty/need for dentist review. "
+                    "Ask if I want to book an appointment after I choose a dentist and give a date/time."
+                )
+                st.rerun()
+
+            try:
+                reports = get("/reports")
+                if reports:
+                    latest = reports[0]
+                    st.caption(f"Latest report: {latest.get('filename')} (text extracted: {'Yes' if latest.get('text_extracted') else 'No'})")
+                else:
+                    st.caption("No reports uploaded yet.")
+            except Exception as exc:
+                show_error(str(exc))
+
     for item in st.session_state.get("chat_messages", []):
         with st.chat_message(item.get("role", "assistant")):
             st.markdown(item.get("content", ""))
 
     prompt = st.chat_input("Ask your clinic assistant...")
+    pending_prompt = st.session_state.pop("pending_chat_prompt", None)
+    if pending_prompt and not prompt:
+        prompt = pending_prompt
+
     if prompt:
         with st.chat_message("user"):
             st.markdown(prompt)
@@ -76,5 +118,7 @@ def render_chat(user):
                         {"role": "user", "content": prompt},
                         {"role": "assistant", "content": result["reply"]},
                     ])
+                    if pending_prompt:
+                        st.rerun()
                 except Exception as exc:
                     show_error(str(exc))
