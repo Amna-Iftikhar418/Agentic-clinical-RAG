@@ -1,23 +1,82 @@
-"""Persistent, user- and role-scoped episodic memory for verified tool executions."""
+"""Persistent, account- and role-scoped episodic memory for verified tool executions."""
 import json
-from sqlalchemy import select, desc
+import re
+
+from sqlalchemy import desc, select
+
 from backend.models.agent_episode import AgentEpisode
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _tokens(text: str) -> set[str]:
+    return set(_TOKEN_RE.findall((text or "").lower()))
+
+
+def _episode_search_text(episode: AgentEpisode) -> str:
+    parts = [
+        episode.event_type or "",
+        episode.user_request or "",
+        json.dumps(episode.action_arguments, ensure_ascii=False, default=str),
+        json.dumps(episode.outcome, ensure_ascii=False, default=str),
+    ]
+    return " ".join(parts).lower()
 
 
 def recent_episodes(
-    db, *, user_id: int, role: str, patient_id: int | None = None, limit: int = 5
+    db,
+    *,
+    user_id: int,
+    role: str,
+    patient_id: int | None = None,
+    query: str | None = None,
+    limit: int = 5,
+    scan_limit: int = 50,
 ) -> list[AgentEpisode]:
+    """Return recent episodic records for the authenticated account and role.
+
+    Account scope is authoritative: episodes are always filtered by user_id and
+    role. For patient accounts, patient_id further narrows to events linked to
+    that patient record. Doctor-created episodes belonging to a different user
+    account are never exposed here.
+    """
     stmt = select(AgentEpisode).where(
         AgentEpisode.user_id == user_id,
         AgentEpisode.role == role,
     )
     if patient_id is not None:
-        # Patient memory may include patient-owned events and doctor events
-        # explicitly linked to this patient; account/role isolation remains.
         stmt = stmt.where(AgentEpisode.patient_id == patient_id)
-    return list(db.scalars(
-        stmt.order_by(desc(AgentEpisode.created_at), desc(AgentEpisode.id)).limit(limit)
-    ).all())
+
+    rows = list(
+        db.scalars(
+            stmt.order_by(desc(AgentEpisode.created_at), desc(AgentEpisode.id)).limit(max(scan_limit, limit))
+        ).all()
+    )
+    if not rows or limit <= 0:
+        return []
+
+    query_tokens = _tokens(query or "")
+    if not query_tokens:
+        return rows[:limit]
+
+    scored: list[tuple[float, int, AgentEpisode]] = []
+    for index, episode in enumerate(rows):
+        text = _episode_search_text(episode)
+        episode_tokens = _tokens(text)
+        overlap = len(query_tokens & episode_tokens)
+        score = float(overlap)
+        if episode.event_type and any(token in episode.event_type.lower() for token in query_tokens):
+            score += 1.5
+        # Preserve recency as a weak tie-breaker for equally relevant episodes.
+        score += max(0.0, (scan_limit - index) / max(scan_limit * 20, 1))
+        if overlap > 0:
+            scored.append((score, index, episode))
+
+    if not scored:
+        return rows[:limit]
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [episode for _, _, episode in scored[:limit]]
 
 
 def _tool_payload(content):

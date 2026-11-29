@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 
 from backend.config.database import SessionLocal
 from backend.models.agent_conversation import AgentConversation
-from backend.models.agent_semantic_memory import AgentSemanticMemory
+from backend.memory.semantic_memory import delete_thread_memories
 from backend.routes.auth import current_user, bearer_token
 from backend.schemas.agent import ChatRequest, ChatResponse
 
@@ -157,11 +157,7 @@ def delete_session(
             logger.exception("Could not remove checkpoint data for conversation %s", thread_id)
             raise HTTPException(503, "Could not safely delete this conversation's checkpoint data. Please retry.")
         db.delete(memory)
-        db.query(AgentSemanticMemory).filter(
-            AgentSemanticMemory.user_id == user_id,
-            AgentSemanticMemory.role == role,
-            AgentSemanticMemory.thread_id == thread_id,
-        ).delete(synchronize_session=False)
+        delete_thread_memories(db, user_id=user_id, role=role, thread_id=thread_id)
         from backend.models.agent_episode import AgentEpisode
         db.query(AgentEpisode).filter(
             AgentEpisode.user_id == user_id,
@@ -234,13 +230,14 @@ def chat(data: ChatRequest, request: Request, authorization: str | None = Header
             logger.exception("Semantic memory recall failed; continuing without retrieved memories.")
 
         try:
-            from backend.memory.episodic_memory import recent_episodes, format_episode_context
+            from backend.memory.episodic_memory import format_episode_context, recent_episodes
             with SessionLocal() as db:
                 episodes = recent_episodes(
                     db,
                     user_id=user_id,
                     role=identity["role"],
                     patient_id=identity["patient_id"],
+                    query=data.message,
                     limit=5,
                 )
                 episode_context = format_episode_context(episodes)
@@ -252,6 +249,14 @@ def chat(data: ChatRequest, request: Request, authorization: str | None = Header
         # Keep retrieved memory in the agent's system context. The user's actual
         # message remains an unmodified HumanMessage, avoiding memory/user prompt mixing.
         memory_context = "\n\n".join(memory_context_parts)
+        agent = get_agent(
+            patient_id=identity["patient_id"],
+            dentist_id=identity["dentist_id"],
+            role=identity["role"],
+            checkpointer=checkpointer,
+            memory_context=memory_context,
+        )
+
         messages = []
         if checkpoint is None:
             for item in prior_messages:
@@ -260,14 +265,6 @@ def chat(data: ChatRequest, request: Request, authorization: str | None = Header
                 elif item.get("role") == "assistant":
                     messages.append(AIMessage(content=item.get("content", "")))
         messages.append(HumanMessage(content=data.message))
-
-        agent = get_agent(
-            patient_id=identity["patient_id"],
-            dentist_id=identity["dentist_id"],
-            role=identity["role"],
-            checkpointer=checkpointer,
-            memory_context=memory_context,
-        )
         result = agent.invoke({"messages": messages}, config=config)
         result_messages = result.get("messages", [])
         current_turn_messages = [

@@ -3,7 +3,7 @@ os.environ.setdefault("GROQ_API_KEY", "test-key")
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
 from types import SimpleNamespace
 
-from backend.memory.episodic_memory import format_episode_context
+from backend.memory.episodic_memory import format_episode_context, recent_episodes
 
 
 def test_episode_context_marks_records_as_historical_and_requires_live_recheck():
@@ -81,6 +81,52 @@ def test_tool_execution_is_persisted_with_authenticated_account_scope():
         assert episode.patient_id == patient.id
         assert episode.success is False
         assert episode.outcome["error"] == "Requested slot unavailable"
+    finally:
+        db.close()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_recent_episodes_prefers_query_relevant_same_account_records():
+    import os
+    os.environ.setdefault("GROQ_API_KEY", "test-key")
+    os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from backend.config.database import Base
+    from backend.models.agent_episode import AgentEpisode
+    from backend.models.auth_user import AuthUser
+    from backend.models.patient import Patient
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    try:
+        patient = Patient(full_name="Test Patient", phone="+923001234567")
+        db.add(patient)
+        db.flush()
+        user = AuthUser(email="episode2@example.com", password_hash="x", role="patient", patient_id=patient.id)
+        db.add(user)
+        db.flush()
+        db.add_all([
+            AgentEpisode(
+                user_id=user.id, role="patient", patient_id=patient.id, thread_id="t1",
+                event_type="book_my_appointment", user_request="Book cleaning tomorrow",
+                action_arguments={"date": "tomorrow"}, outcome={"success": True}, success=True,
+            ),
+            AgentEpisode(
+                user_id=user.id, role="patient", patient_id=patient.id, thread_id="t1",
+                event_type="find_available_slots", user_request="Find slot for Dr Adnan",
+                action_arguments={"dentist_name": "Adnan"}, outcome={"slots": []}, success=False,
+            ),
+        ])
+        db.commit()
+
+        episodes = recent_episodes(db, user_id=user.id, role="patient", patient_id=patient.id, query="available slot Adnan", limit=1)
+        assert len(episodes) == 1
+        assert episodes[0].event_type == "find_available_slots"
     finally:
         db.close()
         Base.metadata.drop_all(engine)
