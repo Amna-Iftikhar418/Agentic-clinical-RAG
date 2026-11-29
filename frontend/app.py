@@ -16,10 +16,10 @@ cookie_manager = stx.CookieManager(key="dental_clinic_cookie_manager")
 SESSION_COOKIE = "dental_clinic_session"
 
 def persist_login(token: str):
-    from datetime import datetime, timedelta
+    from datetime import timedelta, timezone
     cookie_manager.set(
         SESSION_COOKIE, token,
-        expires_at=datetime.utcnow() + timedelta(hours=24),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
         same_site="lax",
         secure=os.getenv("COOKIE_SECURE", "false").strip().lower() == "true",
     )
@@ -39,10 +39,20 @@ if "auth_token" not in st.session_state:
         st.session_state.auth_token = saved_token
         try:
             st.session_state.user = get("/auth/me")
+            st.session_state.pop("_cookie_restore_attempted", None)
         except Exception:
             st.session_state.pop("auth_token", None)
             st.session_state.pop("user", None)
             clear_persisted_login()
+            st.session_state["_cookie_restore_attempted"] = True
+    elif not st.session_state.get("_cookie_restore_attempted"):
+        # CookieManager can return None on the first render after refresh while the
+        # browser cookie component initializes. Wait one cycle before showing login.
+        # Keep the flag set for the rest of this browser session so login/register
+        # form submissions are not interrupted by this restoration check.
+        st.session_state["_cookie_restore_attempted"] = True
+        st.caption("Restoring your session…")
+        st.stop()
 
 # A fresh installation opens on this public welcome screen. No seed patient is required.
 def auth_screen():
@@ -96,7 +106,7 @@ def auth_screen():
             if submitted:
                 try:
                     result=post("/auth/login",{"email":email,"password":password})
-                    st.session_state.auth_token=result["token"]; st.session_state.user=result["user"]; persist_login(result["token"]); st.rerun()
+                    st.session_state.auth_token=result["token"]; st.session_state.user=result["user"]; persist_login(result["token"]); st.session_state.pop("_cookie_restore_attempted", None); st.rerun()
                 except Exception as exc: show_error(str(exc))
         else:
             st.markdown("### Create your account")
@@ -129,6 +139,7 @@ def auth_screen():
                         show_warning(result.get("message", "Your dentist registration is awaiting administrator approval."))
                     else:
                         st.session_state.auth_token=result["token"]; st.session_state.user=result["user"]; persist_login(result["token"])
+                        st.session_state.pop("_cookie_restore_attempted", None)
                         st.session_state.pop("registration_requested", None)
                         st.session_state.pop("registration_role", None)
                         show_success("Account created successfully. You are now logged in."); st.rerun()
@@ -146,6 +157,7 @@ with st.sidebar:
     if st.button("Log out",use_container_width=True):
         clear_persisted_login()
         for key in ["auth_token","user","chat_messages","active_chat_key","current_thread_id"]: st.session_state.pop(key,None)
+        st.session_state["_cookie_restore_attempted"] = True
         st.rerun()
 
 st.title("Dental Clinic Operations Agent")
@@ -300,6 +312,7 @@ elif role == "admin":
                 if new_password: payload["new_password"]=new_password
                 put("/admin/credentials", data=payload); clear_persisted_login(); show_success("Admin account updated. Log in again with the updated credentials.")
                 for key in ["auth_token", "user"]: st.session_state.pop(key, None)
+                st.session_state["_cookie_restore_attempted"] = True
                 st.rerun()
             except Exception as exc: show_error(str(exc))
 else:
