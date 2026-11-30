@@ -16,3 +16,5 @@ htmlcov/
 backend/uploads/
 uploads/
 .cache/
+.agents/
+skills-lock.json

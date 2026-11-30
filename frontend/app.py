@@ -1,4 +1,5 @@
 import os
+from time import sleep
 
 import streamlit as st
 import extra_streamlit_components as stx
@@ -23,42 +24,70 @@ def persist_login(token: str):
         same_site="lax",
         secure=os.getenv("COOKIE_SECURE", "false").strip().lower() == "true",
     )
+    # The cookie is written by a browser component. If a rerun happens immediately,
+    # that message is discarded and the cookie is never stored.
+    sleep(0.3)
 
 def clear_persisted_login():
     try:
         cookie_manager.delete(SESSION_COOKIE)
     except Exception:
         pass
+    # Always give the browser component time to apply the deletion before a rerun.
+    sleep(0.3)
 
 
 
 # Restore the authenticated user after browser refresh/reconnect.
-if "auth_token" not in st.session_state:
+# CookieManager is a custom component: on the first script run after a refresh its
+# browser-side cookie value has not reached Python yet. Retry briefly instead of
+# showing the public login/register screen after a single missed read.
+COOKIE_RESTORE_ATTEMPTS = 5
+
+if ("auth_token" not in st.session_state or "user" not in st.session_state) and not st.session_state.get("_cookie_restore_attempted"):
     saved_token = cookie_manager.get(SESSION_COOKIE)
     if saved_token:
         st.session_state.auth_token = saved_token
         try:
             st.session_state.user = get("/auth/me")
-            st.session_state.pop("_cookie_restore_attempted", None)
-        except Exception:
+            for key in ["_cookie_restore_attempted", "_cookie_restore_attempts", "_cookie_restore_error"]:
+                st.session_state.pop(key, None)
+        except Exception as exc:
             st.session_state.pop("auth_token", None)
             st.session_state.pop("user", None)
-            clear_persisted_login()
+            message = str(exc)
+            if message.startswith("Cannot connect to backend") or "timed out" in message.lower():
+                # A transient backend outage must not destroy an otherwise valid login.
+                st.session_state["_cookie_restore_error"] = f"Could not verify your session: {message}"
+            else:
+                clear_persisted_login()
+                st.session_state["_cookie_restore_error"] = "Your session has expired or is no longer valid. Please log in again."
             st.session_state["_cookie_restore_attempted"] = True
-    elif not st.session_state.get("_cookie_restore_attempted"):
-        # CookieManager can return None on the first render after refresh while the
-        # browser cookie component initializes. Wait one cycle before showing login.
-        # Keep the flag set for the rest of this browser session so login/register
-        # form submissions are not interrupted by this restoration check.
+            st.rerun()
+    else:
+        # Partial/incomplete session state should never be treated as authenticated.
+        st.session_state.pop("auth_token", None)
+        st.session_state.pop("user", None)
+        attempts = st.session_state.get("_cookie_restore_attempts", 0) + 1
+        st.session_state["_cookie_restore_attempts"] = attempts
+        if attempts <= COOKIE_RESTORE_ATTEMPTS:
+            st.caption("Restoring your session…")
+            sleep(0.2)
+            st.rerun()
+        # Only give up after the browser component has had several chances to report.
         st.session_state["_cookie_restore_attempted"] = True
-        st.caption("Restoring your session…")
-        st.stop()
 
 # A fresh installation opens on this public welcome screen. No seed patient is required.
 def auth_screen():
     st.title("🦷 Dental Clinic AI")
     st.subheader("Your clinic, powered by a role-aware AI assistant")
     st.info("Welcome! If you are new, register as a patient or doctor before using the assistant. You can also use the manual login and registration forms below.")
+    if st.session_state.get("_cookie_restore_error"):
+        show_warning(st.session_state["_cookie_restore_error"])
+        if st.button("Retry session restore", key="retry_session_restore"):
+            for key in ["_cookie_restore_attempted", "_cookie_restore_attempts", "_cookie_restore_error"]:
+                st.session_state.pop(key, None)
+            st.rerun()
     left,right=st.columns([1.15,1])
     with left:
         st.markdown("### 💬 Ask the AI assistant")
@@ -106,7 +135,10 @@ def auth_screen():
             if submitted:
                 try:
                     result=post("/auth/login",{"email":email,"password":password})
-                    st.session_state.auth_token=result["token"]; st.session_state.user=result["user"]; persist_login(result["token"]); st.session_state.pop("_cookie_restore_attempted", None); st.rerun()
+                    st.session_state.auth_token=result["token"]; st.session_state.user=result["user"]; persist_login(result["token"])
+                    for key in ["_cookie_restore_attempted", "_cookie_restore_attempts", "_cookie_restore_error"]:
+                        st.session_state.pop(key, None)
+                    st.rerun()
                 except Exception as exc: show_error(str(exc))
         else:
             st.markdown("### Create your account")
@@ -139,9 +171,8 @@ def auth_screen():
                         show_warning(result.get("message", "Your dentist registration is awaiting administrator approval."))
                     else:
                         st.session_state.auth_token=result["token"]; st.session_state.user=result["user"]; persist_login(result["token"])
-                        st.session_state.pop("_cookie_restore_attempted", None)
-                        st.session_state.pop("registration_requested", None)
-                        st.session_state.pop("registration_role", None)
+                        for key in ["_cookie_restore_attempted", "_cookie_restore_attempts", "_cookie_restore_error", "registration_requested", "registration_role"]:
+                            st.session_state.pop(key, None)
                         show_success("Account created successfully. You are now logged in."); st.rerun()
                 except Exception as exc: show_error(str(exc))
 
@@ -156,7 +187,7 @@ with st.sidebar:
     st.caption(role.title()+" account")
     if st.button("Log out",use_container_width=True):
         clear_persisted_login()
-        for key in ["auth_token","user","chat_messages","active_chat_key","current_thread_id"]: st.session_state.pop(key,None)
+        for key in ["auth_token","user","chat_messages","active_chat_key","current_thread_id","_cookie_restore_attempted","_cookie_restore_attempts","_cookie_restore_error"]: st.session_state.pop(key,None)
         st.session_state["_cookie_restore_attempted"] = True
         st.rerun()
 
@@ -311,7 +342,8 @@ elif role == "admin":
                 if new_name: payload["new_full_name"]=new_name
                 if new_password: payload["new_password"]=new_password
                 put("/admin/credentials", data=payload); clear_persisted_login(); show_success("Admin account updated. Log in again with the updated credentials.")
-                for key in ["auth_token", "user"]: st.session_state.pop(key, None)
+                for key in ["auth_token", "user", "_cookie_restore_attempts", "_cookie_restore_error"]:
+                    st.session_state.pop(key, None)
                 st.session_state["_cookie_restore_attempted"] = True
                 st.rerun()
             except Exception as exc: show_error(str(exc))
